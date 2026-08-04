@@ -24,6 +24,11 @@ from conversation_manager import (
 chat_manager = ChatManager()
 
 
+def log_bot_blocked(chat_id) -> None:
+    """Логирует блокировку бота пользователем (ожидаемое поведение)."""
+    logging.warning(f"User {chat_id} blocked the bot")
+
+
 @retry(
     retry=retry_if_exception_type(NetworkError),
     stop=stop_after_attempt(3),
@@ -169,7 +174,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 chat_id=update.effective_chat.id, action=ChatAction.TYPING
             )
         except Forbidden:
-            logging.warning(f"User {update.effective_chat.id} blocked the bot")
+            log_bot_blocked(update.effective_chat.id)
             return
 
         # Отправка в OpenAI Responses API
@@ -180,6 +185,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         processed = await process_response_with_citations(response)
         await send_formatted_reply(update.message, processed)
 
+    except Forbidden:
+        chat_id = update.effective_chat.id if update.effective_chat else "unknown"
+        log_bot_blocked(chat_id)
     except Exception as e:
         logging.exception(f"Error in handle_message: {type(e).__name__}: {e}")
         sentry_sdk.capture_exception(e)
@@ -188,6 +196,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await update.message.reply_text(
                     "Произошла ошибка при обработке сообщения. Пожалуйста, попробуйте позже."
                 )
+        except Forbidden:
+            chat_id = update.effective_chat.id if update.effective_chat else "unknown"
+            log_bot_blocked(chat_id)
         except Exception as reply_error:
             logging.error(f"Ошибка при отправке сообщения об ошибке: {reply_error}")
 

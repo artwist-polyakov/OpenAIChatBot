@@ -20,10 +20,10 @@ setup_logging()
 
 
 def sentry_before_send(event, hint):
-    """Фильтрация временных сетевых ошибок из Sentry."""
+    """Фильтрация ожидаемых ошибок Telegram из Sentry."""
     if "exc_info" in hint:
         exc_type = hint["exc_info"][0]
-        if exc_type and "NetworkError" in exc_type.__name__:
+        if exc_type and exc_type.__name__ in ("NetworkError", "Forbidden"):
             return None
     return event
 
