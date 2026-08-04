@@ -19,6 +19,7 @@ from conversation_manager import (
     update_conversation,
     delete_user_conversation,
 )
+from utils import is_blocked_by_user
 
 # Менеджер чатов
 chat_manager = ChatManager()
@@ -173,9 +174,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await context.bot.send_chat_action(
                 chat_id=update.effective_chat.id, action=ChatAction.TYPING
             )
-        except Forbidden:
-            log_bot_blocked(update.effective_chat.id)
-            return
+        except Forbidden as e:
+            if is_blocked_by_user(e):
+                log_bot_blocked(update.effective_chat.id)
+                return
+            raise
 
         # Отправка в OpenAI Responses API
         chat_id = update.effective_chat.id
@@ -185,10 +188,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         processed = await process_response_with_citations(response)
         await send_formatted_reply(update.message, processed)
 
-    except Forbidden:
-        chat_id = update.effective_chat.id if update.effective_chat else "unknown"
-        log_bot_blocked(chat_id)
     except Exception as e:
+        chat_id = update.effective_chat.id if update.effective_chat else "unknown"
+        if is_blocked_by_user(e):
+            log_bot_blocked(chat_id)
+            return
+
         logging.exception(f"Error in handle_message: {type(e).__name__}: {e}")
         sentry_sdk.capture_exception(e)
         try:
@@ -196,10 +201,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await update.message.reply_text(
                     "Произошла ошибка при обработке сообщения. Пожалуйста, попробуйте позже."
                 )
-        except Forbidden:
-            chat_id = update.effective_chat.id if update.effective_chat else "unknown"
-            log_bot_blocked(chat_id)
         except Exception as reply_error:
+            if is_blocked_by_user(reply_error):
+                log_bot_blocked(chat_id)
+                return
             logging.error(f"Ошибка при отправке сообщения об ошибке: {reply_error}")
 
 
@@ -215,8 +220,20 @@ async def reset_conversation(update: Update, context: ContextTypes.DEFAULT_TYPE)
             await update.message.reply_text("У вас нет активного диалога.")
 
     except Exception as e:
+        chat_id = (
+            update.effective_chat.id if update.effective_chat else "unknown"
+        )
+        if is_blocked_by_user(e):
+            log_bot_blocked(chat_id)
+            return
         logging.error(f"Ошибка в reset_conversation: {e}")
-        await update.message.reply_text("Произошла ошибка при сбросе диалога.")
+        try:
+            await update.message.reply_text("Произошла ошибка при сбросе диалога.")
+        except Exception as reply_error:
+            if is_blocked_by_user(reply_error):
+                log_bot_blocked(chat_id)
+                return
+            logging.error(f"Ошибка при отправке сообщения об ошибке: {reply_error}")
 
 
 async def get_chat_info(update: Update, context: ContextTypes.DEFAULT_TYPE):
