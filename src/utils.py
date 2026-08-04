@@ -6,6 +6,13 @@ from logging.handlers import TimedRotatingFileHandler
 
 from config import REMOVE_CHUNK_MARKERS, REMOVE_CHUNKS_FOR_FILES
 
+BLOCKED_BY_USER_MARKER = "blocked by the user"
+
+
+def is_blocked_by_user(value) -> bool:
+    """True, если текст/исключение про блокировку бота пользователем."""
+    return BLOCKED_BY_USER_MARKER in str(value).lower()
+
 
 def setup_logging():
     """Настройка логирования с ежедневной ротацией."""

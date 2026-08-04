@@ -13,18 +13,25 @@ from config import (BOT_TOKEN, SENTRY_DSN, SENTRY_ENVIRONMENT,
                     SENTRY_PROFILES_SAMPLE_RATE, SENTRY_TRACES_SAMPLE_RATE)
 from handlers import chat_manager, get_chat_info, handle_message, reset_conversation
 from conversation_manager import cleanup_old_conversations, clear_all_conversations
-from utils import setup_logging
+from utils import is_blocked_by_user, setup_logging
 
 # Настройка логирования
 setup_logging()
 
 
 def sentry_before_send(event, hint):
-    """Фильтрация временных сетевых ошибок из Sentry."""
+    """Фильтрация ожидаемых ошибок Telegram из Sentry."""
     if "exc_info" in hint:
-        exc_type = hint["exc_info"][0]
+        exc_type, exc, _ = hint["exc_info"]
         if exc_type and "NetworkError" in exc_type.__name__:
             return None
+        if exc is not None and is_blocked_by_user(exc):
+            return None
+
+    log_record = hint.get("log_record")
+    if log_record is not None and is_blocked_by_user(log_record.getMessage()):
+        return None
+
     return event
 
 
