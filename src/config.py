@@ -11,7 +11,7 @@ load_dotenv()
 # Основные настройки
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
-PROMPT_ID = os.getenv("PROMPT_ID")  # Prompt из Dashboard (pmpt_xxx)
+OPENAI_REQUEST_CONFIG_FILE = os.getenv("OPENAI_REQUEST_CONFIG_FILE", "data/openai_request.json")
 
 # Настройки доступа
 USERS: Union[str, List[str]] = os.getenv("USERS", "*")

@@ -1,141 +1,250 @@
-# Гайд по миграции с Assistants API на Responses API
+# Миграция на прямую конфигурацию Responses API
 
-## Обзор
+## Что изменилось 30 ноября 2026 года
 
-OpenAI объявил о прекращении поддержки Assistants API:
-- **Deprecated**: 26 августа 2025
-- **Sunset**: 26 августа 2026
+OpenAI отключила `/v1/prompts` и повторно используемые объекты промптов
+30 ноября 2026 года. Передача `prompt={"id": "pmpt_..."}` теперь приводит к
+ошибке `400 saved_prompts_deprecated`. Текст, модель и настройки нужно передавать
+непосредственно в запросе. Основание —
+[официальное руководство миграции](https://developers.openai.com/api/docs/guides/prompting/migrate-from-prompt-object).
 
-Responses API — новый рекомендуемый способ работы с OpenAI моделями.
+Этот бот уже использует Responses API и продолжает диалог через
+`previous_response_id`. Исправление сохраняет этот способ работы, заменяя
+`PROMPT_ID` файлом `OPENAI_REQUEST_CONFIG_FILE`. Обновления библиотеки `openai`
+или замены модели без переноса конфигурации недостаточно.
 
-## Ключевые отличия
+## 1. Найдите прежнее содержимое и настройки
 
-### Архитектура
+Нужны текст и конфигурация той версии промпта, которая использовалась в работе:
 
-| Assistants API | Responses API |
-|----------------|---------------|
-| Assistants (создаются через API) | Prompts (создаются в Dashboard) |
-| Threads (управление на сервере) | Conversations (аналог threads) |
-| Runs + polling | Синхронные ответы |
-| `client.beta.threads.*` | `client.responses.*` |
+| Прежняя настройка | Куда перенести |
+|-------------------|----------------|
+| Модель | `model` |
+| Основная системная инструкция | `instructions` |
+| Начальные сообщения и примеры ответов | `input`, сохранив роли и порядок |
+| Инструменты, поиск по файлам | `tools`, включая `vector_store_ids` |
+| Выбор инструмента | `tool_choice` |
+| Параметры рассуждения | `reasoning` |
+| Формат результата | `text`, включая `text.format` |
+| Лимит ответа | `max_output_tokens` |
+| Прочие использовавшиеся параметры модели | Поддерживаемые поля из списка ниже |
 
-### Сущности
+Проверьте исходники, сохранённые экспорты, документацию проекта и тестовые примеры.
+Одного `pmpt_...` недостаточно для восстановления: получение данных через
+отключённый `/v1/prompts` не является способом миграции. Если исходный текст или
+настройки не сохранились, точное прежнее поведение неизвестно. Новую конфигурацию
+придётся восстановить по требованиям и проверить на характерных вопросах.
 
+Бот не подставляет переменные из прежнего `prompt.variables`. Перенесите постоянные
+значения в текст; динамические значения требуют явной сборки сообщений в коде.
+Строки вида `{{customer_name}}` в JSON не интерполируются. Не включайте в общую
+конфигурацию персональные данные, предназначенные только для одного собеседника.
+
+## 2. Создайте локальный файл запроса
+
+Из корня репозитория:
+
+```bash
+mkdir -p data
+cp examples/openai_request.example.json data/openai_request.json
 ```
-Assistants API          →  Responses API
-─────────────────────────────────────────
-Assistants              →  Prompts
-Threads                 →  Conversations
-Runs                    →  (не нужны - ответ синхронный)
-Run Steps               →  Items
+
+Команда предназначена для первичной настройки. Если файл уже существует,
+отредактируйте его, сохранив свои значения; повторное копирование заменит их
+пустым шаблоном.
+
+Шаблон содержит:
+
+```json
+{
+  "model": "",
+  "instructions": "",
+  "tools": []
+}
 ```
 
-## Изменения в коде
+Заполните непустые `model` и `instructions` реальными значениями из своей
+конфигурации. Пустой шаблон намеренно не проходит проверку при запуске.
+Проект не выбирает за вас новую модель и не восстанавливает инструкцию по ID.
 
-### До (Assistants API)
+### База знаний и инструменты
+
+Если прежний промпт использовал поиск по файлам, перенесите в `tools` объект
+такого вида, заменив идентификатор своим:
+
+```json
+{
+  "type": "file_search",
+  "vector_store_ids": ["vs_REPLACE_WITH_YOUR_EXISTING_STORE"]
+}
+```
+
+Это элемент массива `tools`, а не отдельный файл конфигурации. Сохраните прежние
+фильтры, настройки поиска и `tool_choice`, если они были заданы. JSON не загружает
+файлы и не создаёт хранилища: выбранные ресурсы должны уже существовать и быть
+доступны вашему API-ключу. Подробности —
+[руководство OpenAI по поиску в файлах](https://developers.openai.com/api/docs/guides/tools-file-search).
+
+Само объявление пользовательской функции в `tools` не реализует её исполнение.
+Текущий обработчик бота ожидает текстовый ответ; эта миграция не добавляет цикл
+выполнения пользовательских функций.
+
+### Начальные сообщения
+
+Необязательный `input` — список начальных сообщений и примеров с ролями
+`system`, `developer`, `user` или `assistant`. Сохраняйте исходные роли и порядок.
+Пример пары сообщений для обучения формату ответа:
+
+```json
+[
+  {"role": "user", "content": "Пример вопроса из вашей конфигурации"},
+  {"role": "assistant", "content": "Соответствующий проверенный ответ"}
+]
+```
+
+Этот список добавляется перед текущим сообщением только при отсутствии
+`previous_response_id`: в новом диалоге, после `/reset` или утраты локальной
+ссылки на историю. На последующих шагах он не дублируется. Основную инструкцию
+держите в `instructions`: она отправляется при каждом обращении к API.
+
+### Ограничения файла
+
+| Поле | Правило |
+|------|---------|
+| `model`, `instructions` | Обязательные непустые строки |
+| `input` | Необязательный список начальных сообщений |
+| `tools` и настройки модели | Передаются в каждом запросе; должны поддерживаться выбранной моделью и API |
+| `store` | Если опущен, устанавливается `true`; `false` запрещён |
+| `stream`, `background` | Можно опустить или указать `false`; `true` запрещён |
+| `prompt` | Запрещён: сохранённые промпты отключены |
+| `previous_response_id`, `conversation` | Запрещены в файле: историей управляет приложение |
+| `extra_body`, `extra_headers`, `extra_query` | Запрещены: нельзя обходить ограничения через дополнительные параметры SDK |
+
+Кроме `model`, `instructions`, `input`, `store`, `stream` и `background`, разрешены:
+
+- Инструменты: `tools`, `tool_choice`, `parallel_tool_calls`, `max_tool_calls`.
+- Генерация: `reasoning`, `text`, `temperature`, `top_p`, `top_logprobs`,
+  `max_output_tokens`, `truncation`.
+- Прочие настройки: `include`, `metadata`, `service_tier`, `prompt_cache_key`,
+  `prompt_cache_retention`, `safety_identifier`.
+
+Неизвестные поля отклоняются. Список задаётся в `src/response_config.py`.
+
+Файл проверяется при запуске. Проверка приложения не подтверждает права на модель,
+наличие хранилищ или совместимость всех настроек с выбранной моделью — это проверяет
+API при запросе. Не копируйте весь объект старого ответа API в конфигурацию:
+служебные поля ответа не являются параметрами нового запроса.
+
+## 3. Настройте путь и перезапустите бот
+
+В окружении задайте:
+
+```bash
+OPENAI_REQUEST_CONFIG_FILE=data/openai_request.json
+```
+
+Это значение используется и по умолчанию. `PROMPT_ID` больше не применяется.
+`BOT_TOKEN` и `OPENAI_API_KEY` по-прежнему берутся из окружения.
+
+Относительный путь отсчитывается от рабочей директории процесса:
+
+| Запуск | Файл по умолчанию |
+|--------|------------------|
+| Локально из корня репозитория | `./data/openai_request.json` |
+| Docker, рабочая директория `/app` | `/app/data/openai_request.json` |
+
+В `docker-compose.yml` уже есть том `./data:/app/data`; новый том не требуется.
+При нестандартном пути проверьте, что файл доступен внутри контейнера по указанному
+пути. Конфигурация загружается один раз при запуске и не перечитывается для каждого
+сообщения.
+
+После установки обновления:
+
+```bash
+docker compose up -d --build
+docker compose logs --tail=100 bot
+```
+
+После изменения только содержимого JSON:
+
+```bash
+docker compose restart bot
+```
+
+После изменения переменных окружения пересоздайте контейнер:
+
+```bash
+docker compose up -d --force-recreate bot
+```
+
+Локальный запуск выполняется из корня репозитория:
+
+```bash
+pip install -r src/requirements.txt
+python src/bot.py
+```
+
+## 4. Как сохраняется история
+
+Приложение хранит последний `response.id` в памяти отдельно для каждой пары
+`(chat_id, user_id)` и передаёт его как `previous_response_id`. Отдельные объекты
+Conversations не создаются. Вызовов `client.responses.conversations.*` здесь нет.
+
+Принцип двух последовательных запросов с существующим сборщиком параметров:
 
 ```python
-from openai import AsyncOpenAI
+from response_config import build_response_params
 
-client = AsyncOpenAI()
-
-# 1. Создаём тред
-thread = await client.beta.threads.create()
-
-# 2. Добавляем сообщение
-await client.beta.threads.messages.create(
-    thread_id=thread.id,
-    role="user",
-    content="Привет!"
+first = await client.responses.create(
+    **build_response_params(config, "Привет!")
 )
-
-# 3. Создаём run
-run = await client.beta.threads.runs.create(
-    thread_id=thread.id,
-    assistant_id="asst_xxx"
+second = await client.responses.create(
+    **build_response_params(config, "Продолжим разговор", first.id)
 )
-
-# 4. Polling - ждём завершения
-while run.status in ["queued", "in_progress"]:
-    await asyncio.sleep(2)
-    run = await client.beta.threads.runs.retrieve(
-        thread_id=thread.id,
-        run_id=run.id
-    )
-
-# 5. Получаем ответ
-messages = await client.beta.threads.messages.list(thread_id=thread.id)
-response = messages.data[0].content[0].text.value
 ```
 
-### После (Responses API)
+Здесь `config` — уже проверенное содержимое JSON, а `client` — `AsyncOpenAI`.
+На обоих шагах передаются `instructions`, модель, инструменты и остальные
+настройки. Это существенно: `previous_response_id` не переносит
+верхнеуровневые инструкции автоматически, как поясняет
+[справочник Responses API](https://developers.openai.com/api/reference/python/resources/responses/methods/create).
 
-```python
-from openai import AsyncOpenAI
+Команда `/reset` удаляет локальную ссылку на предыдущий ответ. Она не удаляет
+сохранённые ответы на стороне OpenAI. После перезапуска процесса локальные ссылки
+на историю также теряются. Срок хранения ссылок регулируется
+`CONVERSATION_LIFETIME_HOURS`.
 
-client = AsyncOpenAI()
+## 5. Проверка после переноса
 
-# 1. Создаём conversation (опционально)
-conversation = await client.responses.conversations.create()
+Запустите проверки из корня репозитория:
 
-# 2. Отправляем запрос и получаем ответ (синхронно!)
-response = await client.responses.create(
-    prompt="pmpt_xxx",  # Prompt ID из Dashboard
-    input=[{"role": "user", "content": "Привет!"}],
-    conversation=conversation.id
-)
-
-# Ответ готов сразу
-print(response.output_text)
-```
-
-## Переменные окружения
-
-### До
 ```bash
-ASSISTANT_ID=asst_xxxxx
-THREAD_LIFETIME_HOURS=24
+python -m unittest discover -s tests -v
 ```
 
-### После
-```bash
-PROMPT_ID=pmpt_xxxxx
-CONVERSATION_LIFETIME_HOURS=24
-```
+Они не обращаются к production API и не оценивают качество восстановленной
+инструкции. Для проверки рабочей конфигурации отправьте боту:
 
-## Создание Prompt в Dashboard
+1. Обычный вопрос — должен прийти ответ без `saved_prompts_deprecated`.
+2. Уточнение к нему — должна сохраниться связь с предыдущим сообщением.
+3. `/reset` и новый вопрос — история должна начаться заново.
+4. Вопрос по базе знаний, если она используется — проверьте содержание и источники.
+5. Несколько прежних контрольных вопросов — сравните поведение, стиль и ограничения.
 
-1. Перейдите в [OpenAI Platform](https://platform.openai.com)
-2. Откройте раздел **Prompts** (или **Chats**)
-3. Создайте новый Prompt с:
-   - Названием
-   - Системной инструкцией
-   - Моделью (gpt-4o, gpt-4o-mini)
-   - Базой знаний (файлы)
-4. Скопируйте `PROMPT_ID` (формат: `pmpt_xxx`)
+Отсутствие ошибки 400 ещё не подтверждает, что все прежние настройки перенесены.
+Успешный запуск с новой конфигурацией и совпадение требуемого поведения проверяются
+отдельно.
 
-## Миграция существующих ассистентов
+## Если установка ещё использует Assistants API
 
-Если у вас уже есть Assistant в OpenAI:
+Не создавайте новый сохранённый промпт как промежуточный этап. Перенесите доступные
+инструкции, модель и настройки инструментов сразу в описанный выше JSON. Этот бот
+использует Responses API; автоматического импорта прежних Threads или истории
+Assistants в нём нет. Перед переключением сохраните нужную конфигурацию из
+имеющихся копий и проверьте новую сессию на своих примерах.
 
-1. Откройте [Assistants](https://platform.openai.com/assistants)
-2. Скопируйте настройки:
-   - Instructions → System prompt в новом Prompt
-   - Files → Загрузите в новый Prompt
-   - Model → Выберите в настройках Prompt
-3. Создайте новый Prompt с этими настройками
-4. Обновите `PROMPT_ID` в `.env`
+Официальные руководства:
 
-## Преимущества Responses API
-
-1. **Простота** — нет polling, ответ приходит синхронно
-2. **Скорость** — меньше API-вызовов
-3. **Conversations** — полноценное управление историей
-4. **Prompts в Dashboard** — версионирование и редактирование без деплоя
-
-## Ссылки
-
-- [Migrate to the Responses API](https://platform.openai.com/docs/guides/migrate-to-responses)
-- [Assistants migration guide](https://platform.openai.com/docs/assistants/migration)
-- [Responses API Reference](https://platform.openai.com/docs/api-reference/responses)
-- [Conversations API Reference](https://platform.openai.com/docs/api-reference/conversations)
+- [Миграция с объектов промптов](https://developers.openai.com/api/docs/guides/prompting/migrate-from-prompt-object)
+- [Миграция на Responses API](https://developers.openai.com/api/docs/guides/migrate-to-responses)
+- [Миграция с Assistants API](https://developers.openai.com/api/docs/assistants/migration)
