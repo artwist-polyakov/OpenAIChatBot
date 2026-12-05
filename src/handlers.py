@@ -7,18 +7,19 @@ from telegram import Update
 from telegram.constants import ChatAction
 from telegram.error import BadRequest, Forbidden, NetworkError
 from telegram.ext import ContextTypes
-from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
+from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
 from access_control import check_rate_limit, should_bot_respond
 from chat_manager import ChatManager
 from citations import ProcessedResponse, process_response_with_citations
-from config import MAX_MESSAGE_LENGTH, PROMPT_ID, RATE_LIMIT_WINDOW, USERS
+from config import MAX_MESSAGE_LENGTH, OPENAI_REQUEST_CONFIG_FILE, RATE_LIMIT_WINDOW, USERS
 from conversation_manager import (
     client,
+    delete_user_conversation,
     get_previous_response_id,
     update_conversation,
-    delete_user_conversation,
 )
+from response_config import build_response_params, load_response_config
 from utils import is_blocked_by_user
 
 # Менеджер чатов
@@ -98,15 +99,10 @@ async def process_with_responses(chat_id: int, user_id: int, message_text: str):
     # Получаем previous_response_id для продолжения диалога
     previous_response_id = get_previous_response_id(chat_id, user_id)
 
-    # Формируем параметры запроса
-    params = {
-        "prompt": {"id": PROMPT_ID},
-        "input": [{"role": "user", "content": message_text}],
-    }
-
-    # Добавляем previous_response_id если есть история
-    if previous_response_id:
-        params["previous_response_id"] = previous_response_id
+    # Инструкции и настройки инструментов нужны на каждом шаге диалога.
+    params = build_response_params(
+        load_response_config(OPENAI_REQUEST_CONFIG_FILE), message_text, previous_response_id
+    )
 
     # Выполняем запрос к Responses API
     response = await client.responses.create(**params)

@@ -5,14 +5,28 @@ import sys
 
 import sentry_sdk
 from sentry_sdk.integrations.logging import LoggingIntegration
-from telegram.ext import (Application, ApplicationBuilder, CommandHandler,
-                          ContextTypes, JobQueue, MessageHandler, filters)
+from telegram.ext import (
+    Application,
+    ApplicationBuilder,
+    CommandHandler,
+    ContextTypes,
+    JobQueue,
+    MessageHandler,
+    filters,
+)
 
 from access_control import acquire_lock, release_lock, set_bot_info
-from config import (BOT_TOKEN, SENTRY_DSN, SENTRY_ENVIRONMENT,
-                    SENTRY_PROFILES_SAMPLE_RATE, SENTRY_TRACES_SAMPLE_RATE)
-from handlers import chat_manager, get_chat_info, handle_message, reset_conversation
+from config import (
+    BOT_TOKEN,
+    OPENAI_REQUEST_CONFIG_FILE,
+    SENTRY_DSN,
+    SENTRY_ENVIRONMENT,
+    SENTRY_PROFILES_SAMPLE_RATE,
+    SENTRY_TRACES_SAMPLE_RATE,
+)
 from conversation_manager import cleanup_old_conversations, clear_all_conversations
+from handlers import chat_manager, get_chat_info, handle_message, reset_conversation
+from response_config import load_response_config
 from utils import is_blocked_by_user, setup_logging
 
 # Настройка логирования
@@ -85,6 +99,9 @@ def graceful_shutdown(signum, frame):
 
 def main():
     """Точка входа в приложение."""
+    # Проверяем конфигурацию до блокировки и запуска обработки сообщений.
+    load_response_config(OPENAI_REQUEST_CONFIG_FILE)
+
     # Получаем блокировку
     acquire_lock()
 
